@@ -1,0 +1,31 @@
+# Local toolchains, builds and editor state
+.gradle/
+.kotlin/
+.idea/
+*.iml
+**/build/
+local.properties
+sdk/
+.cxx/
+captures/
+
+# Never track credentials, signing material, provisioning or service config
+.env
+.env.*
+secrets/
+**/secrets/
+secrets.properties
+keystore.properties
+signing.properties
+gradle-local.properties
+google-services.json
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.mobileprovision
+*.apk
+*.aab
+.DS_Store
