@@ -17,6 +17,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
@@ -56,8 +58,14 @@ class MainActivity : ComponentActivity() {
             val location = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
                 if (granted) model.locate { suggestArea(applicationContext) } else model.locationUnavailable()
             }
-            val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-                if (uri != null) model.selectPhoto { importPhoto(contentResolver, uri) }
+            val onePhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+                if (uri != null) model.selectPhotos(1) { importPhoto(contentResolver, uri) }
+            }
+            val twoPhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(2)) { uris ->
+                model.selectPhotos(uris.size) { index -> importPhoto(contentResolver, uris[index]) }
+            }
+            val threePhotos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PHOTOS)) { uris ->
+                model.selectPhotos(uris.size) { index -> importPhoto(contentResolver, uris[index]) }
             }
             MaterialTheme(colorScheme = lightColorScheme(
                 primary = Teal, secondary = Teal, surface = Color.White, background = Color.White,
@@ -70,7 +78,15 @@ class MainActivity : ComponentActivity() {
                     if (checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED)
                         model.locate { suggestArea(applicationContext) }
                     else location.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
-                }, pickPhoto = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) })
+                }, pickPhoto = {
+                    val request = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    when (MAX_PHOTOS - model.attachments.size) {
+                        1 -> onePhoto.launch(request)
+                        2 -> twoPhotos.launch(request)
+                        3 -> threePhotos.launch(request)
+                        else -> Unit
+                    }
+                })
             }
         }
     }
@@ -158,19 +174,7 @@ private fun Feed(model: ScreenModel) {
                         }
                         Spacer(Modifier.height(4.dp))
                         Text(post.body, style = MaterialTheme.typography.bodyLarge)
-                        if (post.imagePath != null) {
-                            val bitmap by produceState<Bitmap?>(null, post.id, post.imagePath, model.sourceGeneration) {
-                                value = null
-                                value = try {
-                                    model.photo(post)?.let { decodePreview(it) }
-                                } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
-                            }
-                            bitmap?.let {
-                                Spacer(Modifier.height(10.dp))
-                                Image(it.asImageBitmap(), "첨부 사진", Modifier.fillMaxWidth().heightIn(max = 220.dp),
-                                    contentScale = ContentScale.Fit)
-                            }
-                        }
+                        if (post.imagePaths.isNotEmpty()) PostGallery(post, model)
                     }
                     HorizontalDivider(Modifier.padding(horizontal = 20.dp))
                 }
@@ -179,6 +183,42 @@ private fun Feed(model: ScreenModel) {
         HorizontalDivider()
         Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), contentAlignment = Alignment.CenterEnd) {
             Button(onClick = model::compose) { Text(if (model.sendState == SendState.UNKNOWN) "작성 중인 글" else "글쓰기") }
+        }
+    }
+}
+
+@Composable
+private fun PostGallery(post: Post, model: ScreenModel) {
+    val count = post.imagePaths.size
+    val pager = rememberPagerState { count }
+    Spacer(Modifier.height(10.dp))
+    Box(Modifier.fillMaxWidth().height(220.dp).background(Pale)) {
+        HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), userScrollEnabled = count > 1) { index ->
+            val path = post.imagePaths[index]
+            var finished by remember(post.id, path, model.sourceGeneration) { mutableStateOf(false) }
+            val bitmap by produceState<Bitmap?>(null, post.id, path, model.sourceGeneration) {
+                value = null
+                value = try {
+                    model.photo(post, index)?.let { decodePreview(it) }
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+                finished = true
+            }
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                val photo = bitmap
+                when {
+                    photo != null -> Image(photo.asImageBitmap(), "첨부 사진 ${index + 1} / $count",
+                        Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    finished -> Text("사진을 불러오지 못했어요", color = Muted)
+                    else -> CircularProgressIndicator(Modifier.size(24.dp))
+                }
+            }
+        }
+        if (count > 1) {
+            Surface(modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                shape = MaterialTheme.shapes.extraSmall) {
+                Text("${pager.currentPage + 1}/$count", Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    color = Muted, style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 }
@@ -226,19 +266,31 @@ private fun Composer(model: ScreenModel, pick: () -> Unit) {
             Text(PostBody.count(model.body).toString() + " / 140", color = Muted, style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(16.dp))
-        val photo = model.attachment
-        if (photo == null) {
-            TextButton(onClick = pick, enabled = editAllowed) { Text(if (model.importing) "사진 불러오는 중" else "사진 추가 · 선택") }
-        } else {
-            val preview by produceState<Bitmap?>(null, photo) { value = decodePreview(photo) }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                preview?.let { Image(it.asImageBitmap(), "첨부 사진 미리보기", Modifier.size(90.dp), contentScale = ContentScale.Crop) }
-                TextButton(onClick = pick, enabled = editAllowed) { Text("교체") }
-                TextButton(onClick = model::removePhoto, enabled = editAllowed) { Text("삭제") }
+        val photos = model.attachments
+        Text("첨부 사진 ${photos.size}/$MAX_PHOTOS", fontWeight = FontWeight.Bold)
+        photos.forEachIndexed { index, photo ->
+            key(photo) {
+                val preview by produceState<Bitmap?>(null, photo) { value = decodePreview(photo) }
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    preview?.let { Image(it.asImageBitmap(), "첨부 사진 ${index + 1} 미리보기",
+                        Modifier.size(56.dp), contentScale = ContentScale.Crop) }
+                    Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                        Text("사진 ${index + 1}", style = MaterialTheme.typography.bodySmall)
+                        Row {
+                            TextButton(onClick = { model.movePhoto(index, -1) }, enabled = editAllowed && index > 0) { Text("앞으로") }
+                            TextButton(onClick = { model.movePhoto(index, 1) }, enabled = editAllowed && index < photos.lastIndex) { Text("뒤로") }
+                            TextButton(onClick = { model.removePhoto(index) }, enabled = editAllowed) { Text("삭제") }
+                        }
+                    }
+                }
             }
-            if (model.importing) Text("사진 불러오는 중")
         }
-        if (model.photoError) Text("사진을 열지 못했어요. 다른 사진을 선택해 주세요.", color = MaterialTheme.colorScheme.error)
+        if (photos.size < MAX_PHOTOS || model.importing) {
+            TextButton(onClick = pick, enabled = editAllowed && photos.size < MAX_PHOTOS) {
+                Text(if (model.importing) "사진 불러오는 중" else "사진 추가")
+            }
+        }
+        if (model.photoError) Text("사진을 추가하지 못했어요. 최대 3장까지 선택할 수 있어요.", color = MaterialTheme.colorScheme.error)
         if (sending) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
         if (model.sendState == SendState.FAILED) {
             val error = when (model.sendStatus) {
