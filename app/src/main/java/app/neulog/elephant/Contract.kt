@@ -15,7 +15,7 @@ enum class Area(val code: String, val displayName: String, val detail: String) {
 
 data class Post(
     val id: String, val area: Area, val authorName: String, val body: String,
-    val createdAt: Instant, val imagePath: String? = null,
+    val createdAt: Instant, val imagePaths: List<String> = emptyList(),
 )
 
 object PostBody {
@@ -34,6 +34,8 @@ object PostBody {
         c == '\u202F' || c == '\u205F' || c == '\u3000'
 }
 
+internal const val MAX_PHOTOS = 3
+
 internal object EndpointPolicy {
     private val safeId = Regex("[A-Za-z0-9_-]{1,128}")
     private val bearer = Regex("[A-Za-z0-9._~+/=-]{1,2048}")
@@ -45,6 +47,10 @@ internal object EndpointPolicy {
     }
 
     fun validToken(token: String) = bearer.matches(token)
-    fun imagePath(id: String, path: String?) =
-        path != null && safeId.matches(id) && path == "/posts/" + id + "/image"
+    fun legacyImagePath(id: String, path: String?) =
+        safeId.matches(id) && path == "/posts/$id/image"
+
+    fun imagePath(id: String, path: String?, index: Int) =
+        safeId.matches(id) && index in 0 until MAX_PHOTOS &&
+            (path == "/posts/$id/images/$index" || (index == 0 && legacyImagePath(id, path)))
 }

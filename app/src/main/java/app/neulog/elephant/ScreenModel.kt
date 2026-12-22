@@ -31,7 +31,7 @@ class ScreenModel : ViewModel() {
         private set
     var body by mutableStateOf("")
         private set
-    var attachment by mutableStateOf<ByteArray?>(null)
+    var attachments by mutableStateOf<List<ByteArray>>(emptyList())
         private set
     var importing by mutableStateOf(false)
         private set
@@ -131,15 +131,33 @@ class ScreenModel : ViewModel() {
     fun compose() { if (area != null) screen = Screen.COMPOSE }
     fun closeComposer() { if (sendState != SendState.SENDING && !importing) screen = Screen.FEED }
     fun editBody(value: String) { if (sendState != SendState.SENDING && value.length <= 8192) body = value }
-    fun removePhoto() { if (!importing && sendState != SendState.SENDING) { attachment = null; photoError = false } }
+    fun removePhoto(index: Int) {
+        if (!importing && sendState != SendState.SENDING && index in attachments.indices) {
+            attachments = attachments.filterIndexed { i, _ -> i != index }
+            photoError = false
+        }
+    }
 
-    fun selectPhoto(read: suspend () -> ByteArray) {
-        if (importing || sendState == SendState.SENDING) return
+    fun movePhoto(index: Int, offset: Int) {
+        val target = index + offset
+        if (!importing && sendState != SendState.SENDING &&
+            offset in listOf(-1, 1) && index in attachments.indices && target in attachments.indices) {
+            attachments = attachments.toMutableList().apply { add(target, removeAt(index)) }
+        }
+    }
+
+    fun selectPhotos(count: Int, read: suspend (Int) -> ByteArray) {
+        if (importing || sendState == SendState.SENDING || screen != Screen.COMPOSE || count == 0) return
+        if (count !in 1..(MAX_PHOTOS - attachments.size)) {
+            photoError = true
+            return
+        }
         importing = true
         photoError = false
         viewModelScope.launch {
             try {
-                attachment = read()
+                val incoming = List(count) { read(it) }
+                attachments = attachments + incoming
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -154,14 +172,14 @@ class ScreenModel : ViewModel() {
         val current = area ?: return
         if (!PostBody.valid(body) || importing || sendState == SendState.SENDING || sendState == SendState.UNKNOWN) return
         val text = body
-        val photo = attachment
+        val draftPhotos = attachments
         sendState = SendState.SENDING
         sendStatus = null
         viewModelScope.launch {
             try {
-                source.create(current, text, photo)
+                source.create(current, text, draftPhotos)
                 body = ""
-                attachment = null
+                attachments = emptyList()
                 photoError = false
                 sendState = SendState.IDLE
                 screen = Screen.FEED
@@ -201,5 +219,5 @@ class ScreenModel : ViewModel() {
         refresh()
     }
 
-    suspend fun photo(post: Post): ByteArray? = source.photo(post)
+    suspend fun photo(post: Post, index: Int): ByteArray? = source.photo(post, index)
 }
